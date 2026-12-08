@@ -48,7 +48,7 @@ namespace IdentityHelper
 
 
         public override string Description =>
-            "Ranks TVDB and TMDB series matches and can seed selected provider IDs before metadata download.";
+            "Ranks TVDB and TMDB series matches, seeds selected provider IDs, and can aggregate series cast from TMDB seasons.";
 
 
         public override Guid Id =>

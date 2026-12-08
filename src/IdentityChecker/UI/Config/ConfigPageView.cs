@@ -47,6 +47,10 @@ namespace IdentityHelper.UI
                 if (incoming == null) return;
                 var config = Plugin.Instance.Configuration;
                 config.EnablePlugin = incoming.EnablePlugin;
+                config.EnableTmdbSeriesCast = incoming.EnableTmdbSeriesCast;
+                // Some password editors submit an empty value when an existing secret is masked.
+                // Preserve the configured key unless the user supplies a replacement.
+                if (!string.IsNullOrWhiteSpace(incoming.TmdbApiKey)) config.TmdbApiKey = incoming.TmdbApiKey.Trim();
                 config.ManualSource = Enum.IsDefined(typeof(ManualSeriesSearchSource), incoming.ManualSource)
                     ? incoming.ManualSource : ManualSeriesSearchSource.Both;
                 config.AutomaticSource = Enum.IsDefined(typeof(AutomaticSeriesSearchSource), incoming.AutomaticSource)
@@ -68,6 +72,7 @@ namespace IdentityHelper.UI
             var config = Plugin.Instance.Configuration;
             this.ContentData = new ConfigUI {
                 EnablePlugin = config.EnablePlugin, ManualSource = config.ManualSource,
+                EnableTmdbSeriesCast = config.EnableTmdbSeriesCast, TmdbApiKey = string.Empty,
                 AutomaticSource = config.AutomaticSource, ManualPreferOnTie = config.ManualPreferOnTie,
                 TitleWeight = config.TitleWeight, YearWeight = config.YearWeight
             };

@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MediaBrowser.Common.Net;
 using IdentityHelper.Configuration;
 using IdentityHelper.Matching;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
@@ -14,6 +17,7 @@ using MediaBrowser.Model.Configuration;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Providers;
+using MediaBrowser.Model.Serialization;
 
 namespace IdentityHelper.Providers
 {
@@ -36,11 +40,19 @@ namespace IdentityHelper.Providers
         private readonly IProviderManager providerManager;
         private readonly ILibraryManager libraryManager;
         private readonly ILogger logger;
+        private readonly IHttpClient httpClient;
+        private readonly IJsonSerializer jsonSerializer;
+        private static readonly SemaphoreSlim TmdbRequestGate = new SemaphoreSlim(1, 1);
+        private static DateTime LastTmdbRequestUtc = DateTime.MinValue;
+        private const int TmdbRequestIntervalMs = 250;
 
-        public SeriesIdentityHelperProvider(IProviderManager providerManager, ILibraryManager libraryManager, ILogManager logManager)
+        public SeriesIdentityHelperProvider(IProviderManager providerManager, ILibraryManager libraryManager,
+            IHttpClient httpClient, IJsonSerializer jsonSerializer, ILogManager logManager)
         {
             this.providerManager = providerManager;
             this.libraryManager = libraryManager;
+            this.httpClient = httpClient;
+            this.jsonSerializer = jsonSerializer;
             this.logger = logManager.GetLogger(ProviderName);
         }
 
@@ -97,8 +109,7 @@ namespace IdentityHelper.Providers
         }
 
         /// <summary>
-        /// Seeds TVDB/TMDB IDs for a series that has neither. The result carries only those IDs
-        /// and reports metadata only when IDs were seeded.
+        /// Seeds missing TVDB/TMDB IDs and optionally provides a TMDB season-aggregated series cast.
         /// </summary>
         private async Task<MetadataResult<Series>> ResolveMetadata(SeriesInfo info, CancellationToken cancellationToken)
         {
@@ -118,39 +129,217 @@ namespace IdentityHelper.Providers
             this.logger.Info("ResolverStarted {0}: name={1}, year={2}, tvdb={3}, tmdb={4}, source={5}, language={6}, country={7}",
                 correlation, info.Name, info.Year, tvdbExisting, tmdbExisting, config.AutomaticSource,
                 info.MetadataLanguage, info.MetadataCountryCode);
-            if (!string.IsNullOrWhiteSpace(tvdbExisting) || !string.IsNullOrWhiteSpace(tmdbExisting))
+            var seeded = new Series();
+            var hasExistingIds = !string.IsNullOrWhiteSpace(tvdbExisting) || !string.IsNullOrWhiteSpace(tmdbExisting);
+            if (hasExistingIds)
             {
                 this.logger.Info("ResolverDecision {0}: preserve existing provider ID", correlation);
-                return result;
             }
-
-            var series = FindSeries(info, correlation);
-            var libraryOptions = series == null ? null : GetLibraryOptions(series, correlation);
-            var sourcePlan = GetLibrarySourcePlan(config, libraryOptions, correlation);
-            var found = await Search(info, series?.InternalId ?? 0, sourcePlan.Sources,
-                sourcePlan.IncludeDisabledProviders, cancellationToken).ConfigureAwait(false);
-            var selection = SeriesCandidateSelector.Select(info.Name, info.Year, found.Select(x => x.Candidate), config, sourcePlan.TieBreakOrder);
-            LogSelection(correlation, selection);
-            var chosen = selection.Selected;
-            if (chosen == null)
+            else
             {
-                this.logger.Info("ResolverDecision {0}: no candidate available ({1})", correlation, selection.Reason);
-                return result;
+                var series = FindSeries(info, correlation);
+                var libraryOptions = series == null ? null : GetLibraryOptions(series, correlation);
+                var sourcePlan = GetLibrarySourcePlan(config, libraryOptions, correlation);
+                var found = await Search(info, series?.InternalId ?? 0, sourcePlan.Sources,
+                    sourcePlan.IncludeDisabledProviders, cancellationToken).ConfigureAwait(false);
+                var selection = SeriesCandidateSelector.Select(info.Name, info.Year, found.Select(x => x.Candidate), config, sourcePlan.TieBreakOrder);
+                LogSelection(correlation, selection);
+                var chosen = selection.Selected;
+                if (chosen != null)
+                {
+                    this.logger.Info("ResolverDecision {0}: candidate={1}, source={2}, tvdb={3}, tmdb={4}, confidence={5:F3}, margin={6:F3}, reason={7}",
+                        correlation, chosen.Candidate.Name, chosen.Candidate.Source, chosen.Candidate.TvdbId ?? "none", chosen.Candidate.TmdbId ?? "none",
+                        chosen.TotalScore, selection.Margin, selection.Reason);
+                    if (!string.IsNullOrWhiteSpace(chosen.Candidate.TvdbId)) seeded.SetProviderId(TvdbId, chosen.Candidate.TvdbId);
+                    if (!string.IsNullOrWhiteSpace(chosen.Candidate.TmdbId)) seeded.SetProviderId(TmdbId, chosen.Candidate.TmdbId);
+                    if (seeded.ProviderIds.Count > 0)
+                    {
+                        result.Item = seeded;
+                        result.HasMetadata = true;
+                        this.logger.Info("IdSeeded {0}: tvdb={1}, tmdb={2}; later providers in the library's fetcher order will receive these IDs", correlation,
+                            chosen.Candidate.TvdbId, chosen.Candidate.TmdbId);
+                    }
+                }
+                else
+                {
+                    this.logger.Info("ResolverDecision {0}: no candidate available ({1})", correlation, selection.Reason);
+                }
             }
-            this.logger.Info("ResolverDecision {0}: candidate={1}, source={2}, tvdb={3}, tmdb={4}, confidence={5:F3}, margin={6:F3}, reason={7}",
-                correlation, chosen.Candidate.Name, chosen.Candidate.Source, chosen.Candidate.TvdbId ?? "none", chosen.Candidate.TmdbId ?? "none",
-                chosen.TotalScore, selection.Margin, selection.Reason);
 
-            var seeded = new Series();
-            if (!string.IsNullOrWhiteSpace(chosen.Candidate.TvdbId)) seeded.SetProviderId(TvdbId, chosen.Candidate.TvdbId);
-            if (!string.IsNullOrWhiteSpace(chosen.Candidate.TmdbId)) seeded.SetProviderId(TmdbId, chosen.Candidate.TmdbId);
-            if (seeded.ProviderIds.Count == 0) return result;
+            if (config.EnableTmdbSeriesCast)
+            {
+                var resolvedTmdbId = !string.IsNullOrWhiteSpace(tmdbExisting) ? tmdbExisting : GetProviderId(seeded.ProviderIds, TmdbId);
+                var resolvedTvdbId = !string.IsNullOrWhiteSpace(tvdbExisting) ? tvdbExisting : GetProviderId(seeded.ProviderIds, TvdbId);
+                if (string.IsNullOrWhiteSpace(resolvedTmdbId) && !string.IsNullOrWhiteSpace(resolvedTvdbId) && !string.IsNullOrWhiteSpace(config.TmdbApiKey))
+                {
+                    resolvedTmdbId = await FindTmdbIdByTvdbId(resolvedTvdbId, config.TmdbApiKey, correlation, cancellationToken).ConfigureAwait(false);
+                }
 
-            result.Item = seeded;
-            result.HasMetadata = true;
-            this.logger.Info("IdSeeded {0}: tvdb={1}, tmdb={2}; later providers in the library's fetcher order will receive these IDs", correlation,
-                chosen.Candidate.TvdbId, chosen.Candidate.TmdbId);
+                if (string.IsNullOrWhiteSpace(config.TmdbApiKey))
+                {
+                    this.logger.Info("TmdbSeriesCast {0}: skipped; reason=api-key-not-configured", correlation);
+                }
+                else if (string.IsNullOrWhiteSpace(resolvedTmdbId))
+                {
+                    this.logger.Info("TmdbSeriesCast {0}: skipped; reason=tmdb-series-id-unavailable", correlation);
+                }
+                else
+                {
+                    var cast = await FetchTmdbSeriesCast(resolvedTmdbId, config.TmdbApiKey, correlation, cancellationToken).ConfigureAwait(false);
+                    if (cast.Count > 0)
+                    {
+                        if (result.Item == null) result.Item = seeded;
+                        result.People = cast;
+                        result.HasMetadata = true;
+                    }
+                }
+            }
             return result;
+        }
+
+        private async Task<string> FindTmdbIdByTvdbId(string tvdbId, string apiKey, string correlation, CancellationToken cancellationToken)
+        {
+            try
+            {
+                var url = "https://api.themoviedb.org/3/find/" + Uri.EscapeDataString(tvdbId) +
+                    "?external_source=tvdb_id&api_key=" + Uri.EscapeDataString(apiKey);
+                var lookup = await GetTmdbJson<TmdbFindResult>(url, apiKey, cancellationToken).ConfigureAwait(false);
+                var id = lookup?.tv_results?.FirstOrDefault()?.id;
+                this.logger.Debug("TmdbIdLookup {0}: tvdb={1}, tmdb={2}", correlation, tvdbId, id.HasValue ? id.Value.ToString(CultureInfo.InvariantCulture) : "none");
+                return id.HasValue ? id.Value.ToString(CultureInfo.InvariantCulture) : null;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                this.logger.Error("TmdbIdLookup {0}: failed; errorType={1}", correlation, ex.GetType().Name);
+                return null;
+            }
+        }
+
+        private async Task<List<PersonInfo>> FetchTmdbSeriesCast(string tmdbId, string apiKey, string correlation, CancellationToken cancellationToken)
+        {
+            var output = new List<PersonInfo>();
+            var seenIds = new HashSet<int>();
+            var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seasonCount = 0;
+            try
+            {
+                var series = await GetTmdbJson<TmdbSeriesSeasons>(BuildTmdbUrl("tv/" + Uri.EscapeDataString(tmdbId), apiKey), apiKey, cancellationToken).ConfigureAwait(false);
+                var seasons = (series?.seasons ?? new List<TmdbSeason>()).OrderBy(s => s.season_number).ToList();
+                foreach (var season in seasons)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    seasonCount++;
+                    try
+                    {
+                        var credits = await GetTmdbJson<TmdbSeasonCredits>(BuildTmdbUrl(
+                            "tv/" + Uri.EscapeDataString(tmdbId) + "/season/" + season.season_number.ToString(CultureInfo.InvariantCulture) + "/credits", apiKey),
+                            apiKey, cancellationToken).ConfigureAwait(false);
+                        var seasonCast = (credits?.cast ?? new List<TmdbCastMember>())
+                            .Where(p => !string.IsNullOrWhiteSpace(p.name))
+                            .OrderBy(p => p.order)
+                            .ToList();
+                        this.logger.Debug("TmdbSeasonCast {0}: season={1}, count={2}, cast=[{3}]", correlation,
+                            season.season_number, seasonCast.Count, FormatCast(seasonCast.Select(p => new CastLogEntry(
+                                p.name, p.id.ToString(CultureInfo.InvariantCulture)))));
+
+                        foreach (var member in seasonCast)
+                        {
+                            var person = ToPersonInfo(member);
+                            if (person == null) continue;
+                            if (member.id > 0)
+                            {
+                                if (!seenIds.Add(member.id)) continue;
+                            }
+                            else if (!seenNames.Add(NormalizePersonName(member.name))) continue;
+                            output.Add(person);
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        this.logger.Error("TmdbSeasonCast {0}: season={1} failed; errorType={2}", correlation,
+                            season.season_number, ex.GetType().Name);
+                    }
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                this.logger.Error("TmdbSeriesCast {0}: tmdb={1} failed; errorType={2}", correlation, tmdbId, ex.GetType().Name);
+            }
+
+            this.logger.Info("TmdbSeriesCast {0}: tmdb={1}, seasons={2}, deduplicatedPeople={3}, deduplicatedCast=[{4}]", correlation,
+                tmdbId, seasonCount, output.Count, FormatCast(output.Select(p => new CastLogEntry(p.Name, GetProviderId(p.ProviderIds, TmdbId)))));
+            return output;
+        }
+
+        private async Task<T> GetTmdbJson<T>(string url, string apiKey, CancellationToken cancellationToken) where T : class
+        {
+            await TmdbRequestGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var elapsed = (DateTime.UtcNow - LastTmdbRequestUtc).TotalMilliseconds;
+                if (elapsed < TmdbRequestIntervalMs)
+                {
+                    await Task.Delay(TmdbRequestIntervalMs - (int)elapsed, cancellationToken).ConfigureAwait(false);
+                }
+                var options = new HttpRequestOptions
+                {
+                    Url = url,
+                    AcceptHeader = "application/json",
+                    CancellationToken = cancellationToken,
+                    LogRequest = false,
+                    LogResponse = false,
+                    LogErrors = false
+                };
+                options.Sanitation.SanitizeStrings.Add(apiKey);
+                LastTmdbRequestUtc = DateTime.UtcNow;
+                using (var response = await this.httpClient.SendAsync(options, "GET").ConfigureAwait(false))
+                {
+                    return await this.jsonSerializer.DeserializeFromStreamAsync<T>(response.Content).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                TmdbRequestGate.Release();
+            }
+        }
+
+        private static string BuildTmdbUrl(string path, string apiKey) =>
+            "https://api.themoviedb.org/3/" + path + "?api_key=" + Uri.EscapeDataString(apiKey);
+
+        private static PersonInfo ToPersonInfo(TmdbCastMember member)
+        {
+            if (member == null || string.IsNullOrWhiteSpace(member.name)) return null;
+            var person = new PersonInfo { Name = member.name.Trim(), Role = member.character, Type = PersonType.Actor };
+            if (member.id > 0) person.SetProviderId(TmdbId, member.id.ToString(CultureInfo.InvariantCulture));
+            return person;
+        }
+
+        private static string NormalizePersonName(string name) => (name ?? string.Empty).Trim();
+
+        private static string FormatCast(IEnumerable<CastLogEntry> cast) => string.Join("; ", cast.Select(p =>
+            (p.Name ?? "<unnamed>") + " (Tmdb=" + (p.Id ?? "none") + ")"));
+
+        private sealed class CastLogEntry
+        {
+            public CastLogEntry(string name, string id) { Name = name; Id = id; }
+            public string Name { get; }
+            public string Id { get; }
+        }
+
+        private sealed class TmdbFindResult { public List<TmdbFindSeriesResult> tv_results { get; set; } }
+        private sealed class TmdbFindSeriesResult { public int id { get; set; } }
+        private sealed class TmdbSeriesSeasons { public List<TmdbSeason> seasons { get; set; } }
+        private sealed class TmdbSeason { public int season_number { get; set; } }
+        private sealed class TmdbSeasonCredits { public List<TmdbCastMember> cast { get; set; } }
+        private sealed class TmdbCastMember
+        {
+            public int id { get; set; }
+            public string name { get; set; }
+            public string character { get; set; }
+            public int order { get; set; }
         }
 
         private void LogSelection(string correlation, SeriesSelection selection)

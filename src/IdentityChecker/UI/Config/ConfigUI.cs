@@ -17,6 +17,19 @@ namespace IdentityHelper.UI.Config
         [AutoPostBack("updateconfig", nameof(EnablePlugin))]
         public bool EnablePlugin { get; set; } = true;
 
+        public CaptionItem TmdbCastHeading { get; set; } = new CaptionItem("TMDB series cast");
+
+        [DisplayName("Fetch series cast from TMDB seasons")]
+        [Description("Fetches each TMDB season's cast and combines the results into the series cast list. Episode cast remains handled by the stock providers.")]
+        [AutoPostBack("updateconfig", nameof(EnableTmdbSeriesCast))]
+        public bool EnableTmdbSeriesCast { get; set; }
+
+        [DisplayName("TMDB API key")]
+        [Description("TMDB API key (v3). Required when season cast fetching is enabled.")]
+        [PasswordPropertyText(true)]
+        [AutoPostBack("updateconfig", nameof(TmdbApiKey))]
+        public string TmdbApiKey { get; set; } = string.Empty;
+
         public CaptionItem ManualHeading { get; set; } = new CaptionItem("Manual Pathway");
 
         [DisplayName("Search source")]

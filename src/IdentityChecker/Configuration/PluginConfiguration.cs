@@ -26,6 +26,8 @@ namespace IdentityHelper.Configuration
     public class PluginConfiguration : BasePluginConfiguration
     {
         public bool EnablePlugin { get; set; } = true;
+        public bool EnableTmdbSeriesCast { get; set; } = false;
+        public string TmdbApiKey { get; set; } = string.Empty;
         public ManualSeriesSearchSource ManualSource { get; set; } = ManualSeriesSearchSource.Both;
         public AutomaticSeriesSearchSource AutomaticSource { get; set; } = AutomaticSeriesSearchSource.Inherit;
         public SeriesSearchTieBreakPreference ManualPreferOnTie { get; set; } = SeriesSearchTieBreakPreference.TheTVDB;
