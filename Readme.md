@@ -10,7 +10,7 @@ Existing TVDB or TMDB IDs are preserved. In Both mode, candidate records are nev
 
 ## TMDB series cast
 
-Enable **Fetch series cast from TMDB seasons** and enter a TMDB v3 API key to have the provider fetch the cast credits for every season, then deduplicate people by TMDB person ID into the series cast. Per-season cast and IDs are logged at Debug level; the final deduplicated series cast is logged at Info level. The stock TMDB provider continues to supply the rest of the series metadata and can enrich matching people. Episode cast remains handled by the stock episode providers. This feature runs during automatic refresh and also works when the series already has a TMDB ID or only a TVDB ID (the latter is resolved through TMDB's find endpoint).
+Enable **Fetch series cast from TMDB seasons** and enter a TMDB v3 API key to have the provider fetch the cast credits for every season, then deduplicate people by TMDB person ID into the series cast. **Cast Order Prefer Recent** is enabled by default: seasons are processed newest to oldest, so a person's latest-season entry and position take precedence. Disable it to process oldest to newest. Per-season cast and IDs are logged at Debug level; the final deduplicated series cast is logged at Info level. The stock TMDB provider continues to supply the rest of the series metadata and can enrich matching people. Episode cast remains handled by the stock episode providers. This feature runs during automatic refresh and also works when the series already has a TMDB ID or only a TVDB ID (the latter is resolved through TMDB's find endpoint).
 
 ## Search behavior
 

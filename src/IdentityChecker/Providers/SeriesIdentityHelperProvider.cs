@@ -185,7 +185,7 @@ namespace IdentityHelper.Providers
                 }
                 else
                 {
-                    var cast = await FetchTmdbSeriesCast(resolvedTmdbId, config.TmdbApiKey, correlation, cancellationToken).ConfigureAwait(false);
+                    var cast = await FetchTmdbSeriesCast(resolvedTmdbId, config.TmdbApiKey, config.CastOrderPreferRecent, correlation, cancellationToken).ConfigureAwait(false);
                     if (cast.Count > 0)
                     {
                         if (result.Item == null) result.Item = seeded;
@@ -216,7 +216,7 @@ namespace IdentityHelper.Providers
             }
         }
 
-        private async Task<List<PersonInfo>> FetchTmdbSeriesCast(string tmdbId, string apiKey, string correlation, CancellationToken cancellationToken)
+        private async Task<List<PersonInfo>> FetchTmdbSeriesCast(string tmdbId, string apiKey, bool preferRecent, string correlation, CancellationToken cancellationToken)
         {
             var output = new List<PersonInfo>();
             var seenIds = new HashSet<int>();
@@ -225,7 +225,9 @@ namespace IdentityHelper.Providers
             try
             {
                 var series = await GetTmdbJson<TmdbSeriesSeasons>(BuildTmdbUrl("tv/" + Uri.EscapeDataString(tmdbId), apiKey), apiKey, cancellationToken).ConfigureAwait(false);
-                var seasons = (series?.seasons ?? new List<TmdbSeason>()).OrderBy(s => s.season_number).ToList();
+                var seasons = (preferRecent
+                    ? (series?.seasons ?? new List<TmdbSeason>()).OrderByDescending(s => s.season_number)
+                    : (series?.seasons ?? new List<TmdbSeason>()).OrderBy(s => s.season_number)).ToList();
                 foreach (var season in seasons)
                 {
                     cancellationToken.ThrowIfCancellationRequested();

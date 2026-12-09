@@ -24,9 +24,13 @@ namespace IdentityHelper.UI.Config
         [AutoPostBack("updateconfig", nameof(EnableTmdbSeriesCast))]
         public bool EnableTmdbSeriesCast { get; set; }
 
+        [DisplayName("Cast Order Prefer Recent")]
+        [Description("Process the latest season first so its cast order and cast details take precedence.")]
+        [AutoPostBack("updateconfig", nameof(CastOrderPreferRecent))]
+        public bool CastOrderPreferRecent { get; set; } = true;
+
         [DisplayName("TMDB API key")]
         [Description("TMDB API key (v3). Required when season cast fetching is enabled.")]
-        [PasswordPropertyText(true)]
         [AutoPostBack("updateconfig", nameof(TmdbApiKey))]
         public string TmdbApiKey { get; set; } = string.Empty;
 

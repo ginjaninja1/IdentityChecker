@@ -27,6 +27,7 @@ namespace IdentityHelper.Configuration
     {
         public bool EnablePlugin { get; set; } = true;
         public bool EnableTmdbSeriesCast { get; set; } = false;
+        public bool CastOrderPreferRecent { get; set; } = true;
         public string TmdbApiKey { get; set; } = string.Empty;
         public ManualSeriesSearchSource ManualSource { get; set; } = ManualSeriesSearchSource.Both;
         public AutomaticSeriesSearchSource AutomaticSource { get; set; } = AutomaticSeriesSearchSource.Inherit;
