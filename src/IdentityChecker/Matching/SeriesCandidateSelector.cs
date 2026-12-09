@@ -53,9 +53,11 @@ namespace IdentityHelper.Matching
             var currentYear = DateTime.UtcNow.Year;
             var ranked = list.Select(candidate => Score(candidate, input, year, currentYear, titleWeight, yearWeight))
                 .OrderByDescending(x => x.TotalScore)
+                // Without a requested year, title similarity is the ranking score.
+                // Year recency can only break ties, so it can never promote an
+                // inexact title above an exact one.
+                .ThenByDescending(x => !year.HasValue && x.TitleSimilarity >= 1.0 ? x.YearScore : 0)
                 .ThenBy(x => SourceOrderIndex(sourceOrder, x.Candidate.Source))
-                .ThenByDescending(x => x.TitleSimilarity >= 1.0)
-                .ThenByDescending(x => x.TitleSimilarity >= 1.0 && !year.HasValue ? x.YearScore : 0)
                 .ThenBy(x => year.HasValue ? x.YearDelta ?? int.MaxValue : 0)
                 .ThenBy(x => x.Candidate.Position)
                 .ToList();
@@ -81,15 +83,15 @@ namespace IdentityHelper.Matching
             var distance = Levenshtein(input, normalized);
             var title = input.Length == 0 && normalized.Length == 0 ? 0 : 1.0 - (double)distance / Math.Max(input.Length, normalized.Length);
             int? delta = year.HasValue && candidate.Year.HasValue ? Math.Abs(year.Value - candidate.Year.Value) : (int?)null;
-            // With no folder year, year is only a tie-break for exact title matches.
-            // Prefer current/recent series, leave missing years neutral, and reduce
-            // the preference smoothly for older series without letting it outweigh title similarity.
+            // With no folder year, prefer recent series only when normalized titles
+            // are equal. The year must not outweigh even a small title difference.
             var yearScore = !year.HasValue
                 ? candidate.Year.HasValue ? Math.Max(0, 1.0 - Math.Max(0, currentYear - candidate.Year.Value) / 10.0) : 0.5
                 : candidate.Year.HasValue ? Math.Max(0, 1.0 - delta.Value / 5.0) : 0;
+            var total = !year.HasValue ? title : titleWeight * title + yearWeight * yearScore;
             return new SeriesCandidateScore { Candidate = candidate, NormalizedInput = input, NormalizedCandidate = normalized,
                 EditDistance = distance, TitleSimilarity = title, YearDelta = delta, YearScore = yearScore,
-                TotalScore = titleWeight * title + yearWeight * yearScore };
+                TotalScore = total };
         }
 
         public static string Normalize(string value)

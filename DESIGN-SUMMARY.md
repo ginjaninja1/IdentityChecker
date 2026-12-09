@@ -138,7 +138,7 @@ Implement a pure/testable selector, independent of Emby APIs, e.g. `SeriesMatchS
 ### Year score
 
 - If the input has a year and a candidate has a year: `yearScore = max(0, 1 - abs(inputYear - candidateYear) / 5.0)`. Exact year is 1; a 1-year delta is 0.8; 5 or more is 0.
-- If the input year is missing, score candidate years relative to the current UTC year: current/future year = 1; reduce the score by 0.1 per year of age to a floor of 0; missing candidate year = 0.5. Apply this recency score only as a tie-break between exact normalized title matches, after total score and exact-title ordering. This makes current/recent exact-title matches preferable while preserving yearless matches as neutral and keeping fuzzy title similarity in control.
+- If the input year is missing, score candidate years relative to the current UTC year: current/future year = 1; reduce the score by 0.1 per year of age to a floor of 0; missing candidate year = 0.5. Rank by title similarity first, so every exact normalized title match outranks every inexact match. Use recency only to break ties between equally similar exact matches. Do not include year recency in the yearless total score.
 - If input year exists but candidate year is missing, yearScore = 0.
 
 ### Initial weights and abstention
@@ -159,7 +159,7 @@ Implement a pure/testable selector, independent of Emby APIs, e.g. `SeriesMatchS
 - Existing usable provider ID: skip automatic correction and preserve it. Never overwrite an existing/manual ID in the initial implementation.
 - Auto mode default: **DryRun**. It computes and logs proposed selections but returns no ID. Provide an explicit `ApplySelectedIds` setting, default false, to turn on ID seeding after diagnostics.
 - Low confidence/near tie: abstain and log. No interactive review queue in initial scope.
-- No input year: no recency preference; neutral year component.
+- No input year: title similarity determines the score; recency breaks ties between exact normalized title matches only.
 - If positioned after stock providers: diagnostic only/no correction. Documentation must advise placing ahead of selected stock providers for auto-correction.
 - Credentials: never ask for or store user API keys. Use Emby's registered provider search services and standard bundled provider credentials. Do not copy keys from the decompile or access provider-private fields.
 
@@ -178,7 +178,7 @@ Emit these events with one correlation ID per lookup:
 - `ResolverStarted`: name, year, existing provider IDs, source mode, dry-run/apply, language/country; no raw full path by default.
 - `SearchStarted` / `SearchCompleted`: source provider name, exact lookup fields passed to Emby, duration, status, count, and any exception class/status.
 - `Candidate`: response position, provider name, title, candidate year/date, provider IDs. Do not log overview/body by default.
-- `CandidateScore`: normalized titles, edit distance, title score, year delta/score, weighted total, and tie-break flags.
+- `CandidateScore`: normalized titles, edit distance, title score, year delta/score, total score (title-only when no input year is present; weighted title/year score otherwise), and tie-break flags.
 - `ResolverDecision`: selected IDs or abstention, confidence, margin, reason, dry-run/apply.
 - `IdSeeded`: only when actually returned; state explicitly that stock metadata fetchers will process the item next.
 
