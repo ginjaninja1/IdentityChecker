@@ -26,9 +26,9 @@ namespace IdentityHelper.Providers
     /// Manual Identify search ranks TVDB/TMDB results using the plugin's manual source setting. During an
     /// automatic refresh (library scan or ingestion) it resolves the series' library from the item path, reads
     /// that library's Series fetcher configuration, and returns any TVDB/TMDB IDs it seeds. User-initiated
-    /// refreshes, including the apply phase of a manual Identify, are left untouched. Emby merges returned IDs
-    /// into the lookup info handed to the providers that run after this one, so this provider must be ordered
-    /// ahead of the stock fetchers in the library's fetcher order.
+    /// refreshes do not run automatic ID resolution, but can still refresh TMDB-derived cast from existing IDs.
+    /// Emby merges returned IDs into the lookup info handed to the providers that run after this one, so this
+    /// provider must be ordered ahead of the stock fetchers in the library's fetcher order.
     /// </summary>
     public sealed class SeriesIdentityHelperProvider : IRemoteMetadataProviderWithOptions<Series, SeriesInfo>, IHasOrder
     {
@@ -117,13 +117,6 @@ namespace IdentityHelper.Providers
             var config = GetConfiguration();
             var correlation = Guid.NewGuid().ToString("N").Substring(0, 8);
             if (!config.EnablePlugin) { this.logger.Info("ResolverStarted {0}: disabled", correlation); return result; }
-            if (!info.IsAutomated)
-            {
-                // Manual Identify apply, Refresh metadata and metadata-editor saves are user-driven: the user's
-                // choice stands, and identity resolution only runs for automatic scans and ingestion.
-                this.logger.Info("ResolverDecision {0}: skipped; reason=user-initiated-refresh", correlation);
-                return result;
-            }
             var tvdbExisting = GetProviderId(info, TvdbId);
             var tmdbExisting = GetProviderId(info, TmdbId);
             this.logger.Info("ResolverStarted {0}: name={1}, year={2}, tvdb={3}, tmdb={4}, source={5}, language={6}, country={7}",
@@ -131,7 +124,14 @@ namespace IdentityHelper.Providers
                 info.MetadataLanguage, info.MetadataCountryCode);
             var seeded = new Series();
             var hasExistingIds = !string.IsNullOrWhiteSpace(tvdbExisting) || !string.IsNullOrWhiteSpace(tmdbExisting);
-            if (hasExistingIds)
+            if (!info.IsAutomated)
+            {
+                // User-initiated operations must not search for or replace series IDs. Emby's metadata
+                // provider callback does not expose ReplaceAllMetadata, so allow cast refresh whenever an
+                // existing provider ID is available; this covers Replace all metadata while preserving IDs.
+                this.logger.Info("ResolverDecision {0}: user-initiated; ID resolution skipped, existing IDs preserved; cast refresh may continue", correlation);
+            }
+            else if (hasExistingIds)
             {
                 this.logger.Info("ResolverDecision {0}: preserve existing provider ID", correlation);
             }
